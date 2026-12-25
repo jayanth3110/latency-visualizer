@@ -1,146 +1,151 @@
-'use client';
+"use client";
 
-import React, { useMemo, useRef, useState, useLayoutEffect } from 'react';
-import { Canvas, useFrame, useLoader } from '@react-three/fiber';
-import { OrbitControls, Stars, Html } from '@react-three/drei';
-import * as THREE from 'three';
-import { NODES, LinkData, latLngToVector3, GLOBE_RADIUS } from '../utils/data';
+import React, { useRef, useState } from "react";
+import { Canvas, useFrame, useLoader } from "@react-three/fiber";
+import { OrbitControls, Stars, Html, Line } from "@react-three/drei";
+import * as THREE from "three";
+import { NODES, LinkData, latLngToVector3, GLOBE_RADIUS } from "../utils/data";
 
-// Stable Texture Links
-const EARTH_MAP = 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/textures/planets/earth_atmos_2048.jpg';
-const EARTH_BUMP = 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/textures/planets/earth_normal_2048.jpg';
-const EARTH_CLOUDS = 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/textures/planets/earth_clouds_1024.png';
-
-function RealisticEarth() {
-  const [colorMap, bumpMap, cloudsMap] = useLoader(THREE.TextureLoader, [EARTH_MAP, EARTH_BUMP, EARTH_CLOUDS]);
-  const earthRef = useRef<THREE.Mesh>(null);
-  const cloudsRef = useRef<THREE.Mesh>(null);
-
-  useFrame(() => {
-    if (earthRef.current) earthRef.current.rotation.y += 0.0005;
-    if (cloudsRef.current) cloudsRef.current.rotation.y += 0.0007;
-  });
-
+function Earth() {
+  const atlas = useLoader(THREE.TextureLoader, "/atlas.png");
   return (
-    <group>
-      <mesh ref={earthRef}>
-        <sphereGeometry args={[GLOBE_RADIUS, 64, 64]} />
-        <meshPhongMaterial map={colorMap} bumpMap={bumpMap} bumpScale={0.05} specular={new THREE.Color(0x333333)} shininess={5} />
-      </mesh>
-      <mesh ref={cloudsRef}>
-        <sphereGeometry args={[GLOBE_RADIUS + 0.03, 64, 64]} />
-        <meshPhongMaterial map={cloudsMap} transparent opacity={0.8} blending={THREE.AdditiveBlending} side={THREE.DoubleSide} depthWrite={false} />
+    <>
+      <mesh>
+        <sphereGeometry args={[2, 128, 96]} />
+        <meshBasicMaterial map={atlas} map-colorSpace={THREE.SRGBColorSpace} />
       </mesh>
       <mesh>
-        <sphereGeometry args={[GLOBE_RADIUS + 0.2, 64, 64]} />
-        <meshPhongMaterial color="#4db2ff" transparent opacity={0.1} side={THREE.BackSide} />
+        <sphereGeometry args={[2.006, 128, 96]} />
+        <shaderMaterial
+          transparent
+          depthWrite={false}
+          vertexShader="varying float rim; void main(){vec4 pos=modelViewMatrix*vec4(position,1.);rim=1.-max(0.,dot(normalMatrix*normal,normalize(-pos.xyz)));gl_Position=projectionMatrix*pos;}"
+          fragmentShader="varying float rim; void main(){gl_FragColor=vec4(.35,.64,1.,pow(rim,3.)*.95);}"
+        />
       </mesh>
-    </group>
+    </>
   );
 }
-
-function HeatmapEarth() {
-  const earthRef = useRef<THREE.Mesh>(null);
-  useFrame(() => { if (earthRef.current) earthRef.current.rotation.y += 0.001; });
-
-  return (
-    <group>
-      <mesh ref={earthRef}>
-        <sphereGeometry args={[GLOBE_RADIUS, 64, 64]} />
-        <meshBasicMaterial color="#330000" wireframe transparent opacity={0.5} />
-      </mesh>
-      <mesh>
-        <sphereGeometry args={[GLOBE_RADIUS - 0.1, 32, 32]} />
-        <meshBasicMaterial color="#ff4400" />
-      </mesh>
-    </group>
+const positions = new Map(
+  NODES.map((n) => [n.id, latLngToVector3(n.lat, n.lng, GLOBE_RADIUS + 0.055)]),
+);
+const paths = new Map<string, THREE.Vector3[]>();
+function path(link: LinkData) {
+  const key = link.source + "/" + link.target;
+  const existing = paths.get(key);
+  if (existing) return existing;
+  const a = positions.get(link.source)!;
+  const b = positions.get(link.target)!;
+  const axis = a.clone().cross(b).normalize();
+  const angle = a.angleTo(b);
+  const points = Array.from({ length: 51 }, (_, i) =>
+    a
+      .clone()
+      .applyAxisAngle(axis, (angle * i) / 50)
+      .setLength(a.length() + Math.sin((Math.PI * i) / 50) * angle * 0.28),
   );
+  paths.set(key, points);
+  return points;
 }
-
-function Connection({ start, end, status, isHeatmap }: { start: THREE.Vector3; end: THREE.Vector3; status: string, isHeatmap: boolean }) {
-  const lineRef = useRef<any>(null);
-  const curve = useMemo(() => {
-    const dist = start.distanceTo(end);
-    const mid = start.clone().add(end).multiplyScalar(0.5).normalize().multiplyScalar(GLOBE_RADIUS + (dist * 0.5));
-    return new THREE.QuadraticBezierCurve3(start, mid, end);
-  }, [start, end]);
-
-  const lineGeometry = useMemo(() => new THREE.BufferGeometry().setFromPoints(curve.getPoints(50)), [curve]);
-
-  useLayoutEffect(() => { if (lineRef.current) lineRef.current.computeLineDistances(); }, [lineGeometry]);
-
-  useFrame(() => {
-    if (lineRef.current && lineRef.current.material) {
-      (lineRef.current.material as any).dashOffset -= 0.02;
-    }
+const colors = { normal: "#35ebc2", warning: "#ffbc54", critical: "#ff567a" };
+function heat(ms: number) {
+  return "hsl(" + Math.max(0, 160 - ms) + ",90%,55%)";
+}
+function Connection({ link, heatmap }: { link: LinkData; heatmap: boolean }) {
+  const packet = useRef<THREE.Mesh>(null);
+  const points = path(link);
+  const color = heatmap ? heat(link.latency) : colors[link.status];
+  useFrame(({ clock }) => {
+    const t = (clock.elapsedTime * (link.status === "critical" ? 32 : 18)) % 50;
+    const i = Math.floor(t);
+    packet.current?.position.lerpVectors(points[i], points[i + 1], t - i);
   });
-
-  const color = isHeatmap ? '#ffaa00' : (status === 'critical' ? '#ef4444' : status === 'warning' ? '#eab308' : '#22c55e');
-
   return (
-    <line ref={lineRef}>
-      <primitive object={lineGeometry} attach="geometry" />
-      <lineDashedMaterial color={color} dashSize={0.5} gapSize={0.3} opacity={isHeatmap ? 0.8 : 1} transparent linewidth={1} depthWrite={false} />
-    </line>
+    <>
+      <Line points={points} color={color} lineWidth={heatmap ? 3 : 2} />
+      <mesh ref={packet}>
+        <sphereGeometry args={[0.026, 8, 8]} />
+        <meshBasicMaterial color={color} />
+      </mesh>
+    </>
   );
 }
 
-interface GlobeSceneProps {
+export default function GlobeScene({
+  links,
+  onNodeClick,
+  theme,
+  heatmapMode,
+  showRegions,
+}: {
   links: LinkData[];
   onNodeClick: (id: string) => void;
-  theme: 'light' | 'dark';
+  theme: string;
   heatmapMode: boolean;
-}
-
-export default function GlobeScene({ links, onNodeClick, theme, heatmapMode }: GlobeSceneProps) {
-  const [hovered, setHovered] = useState<string | null>(null);
-
+  showRegions: boolean;
+}) {
+  const [hovered, setHovered] = useState("");
   return (
-    <div className={`absolute inset-0 z-0 ${theme === 'light' ? 'bg-slate-200' : 'bg-slate-950'} transition-colors duration-500`}>
-      <Canvas camera={{ position: [0, 0, 6], fov: 45 }}>
-        <ambientLight intensity={theme === 'light' ? 0.8 : 0.2} />
-        <directionalLight position={[5, 3, 5]} intensity={2} />
-        {theme === 'dark' && <Stars radius={100} count={5000} factor={4} fade speed={1} />}
-        
-        <React.Suspense fallback={null}>
-          {heatmapMode ? <HeatmapEarth /> : <RealisticEarth />}
-          
-          {NODES.map((node) => {
-            const pos = latLngToVector3(node.lat, node.lng, GLOBE_RADIUS + 0.04);
-            const isHovered = hovered === node.id;
-            const markerColor = heatmapMode ? '#ff4400' : (node.type === 'Exchange' ? '#06b6d4' : '#d946ef');
-            const markerSize = heatmapMode ? (node.type === 'Exchange' ? 0.15 : 0.1) : (isHovered ? 0.08 : 0.05);
-
-            return (
-              <group key={node.id} position={pos}>
-                <mesh onClick={() => onNodeClick(node.id)} onPointerOver={() => setHovered(node.id)} onPointerOut={() => setHovered(null)}>
-                  <sphereGeometry args={[markerSize, 16, 16]} />
-                  <meshBasicMaterial color={markerColor} toneMapped={false} transparent opacity={heatmapMode ? 0.6 : 1} />
-                </mesh>
-                {isHovered && (
-                  <Html distanceFactor={10}>
-                    <div className="bg-black/90 text-white p-2 rounded text-xs border border-gray-700 select-none w-max backdrop-blur-md">
-                      <strong>{node.name}</strong><br/>{node.provider}
-                    </div>
-                  </Html>
-                )}
-              </group>
-            );
-          })}
-
-          {/* THIS IS THE LINE CAUSING YOUR ERROR - IT NEEDS DATA! */}
-          {links && links.map((link, i) => {
-            const start = NODES.find(n => n.id === link.source);
-            const end = NODES.find(n => n.id === link.target);
-            if (!start || !end) return null;
-            const startPos = latLngToVector3(start.lat, start.lng, GLOBE_RADIUS + 0.04);
-            const endPos = latLngToVector3(end.lat, end.lng, GLOBE_RADIUS + 0.04);
-            return <Connection key={i} start={startPos} end={endPos} status={link.status} isHeatmap={heatmapMode} />;
-          })}
-        </React.Suspense>
-
-        <OrbitControls enablePan={false} minDistance={3} maxDistance={10} autoRotate={!hovered} autoRotateSpeed={0.5} />
-      </Canvas>
-    </div>
+    <Canvas
+      dpr={[1, 1.5]}
+      camera={{ position: [4.2, 4.45, 1.5], fov: 48 }}
+      fallback={<p>WebGL unavailable</p>}
+    >
+      <ambientLight intensity={1.4} />
+      <directionalLight position={[5, 3, 5]} intensity={2} />
+      {theme === "dark" && <Stars radius={100} count={950} factor={4} fade />}
+      <React.Suspense fallback={null}>
+        <Earth />
+      </React.Suspense>
+      {NODES.map((n) => {
+        const routes = links.filter(
+          (l) => l.source === n.id || l.target === n.id,
+        );
+        if (!routes.length || (!showRegions && n.type === "Region"))
+          return null;
+        const color = heatmapMode
+          ? heat(Math.max(...routes.map((l) => l.latency)))
+          : n.type === "Exchange"
+            ? "#53dfff"
+            : "#d294ff";
+        return (
+          <mesh
+            key={n.id}
+            position={positions.get(n.id)}
+            onPointerOver={() => setHovered(n.id)}
+            onPointerOut={() => setHovered("")}
+            onClick={() => onNodeClick(n.id)}
+          >
+            <sphereGeometry args={[hovered === n.id ? 0.06 : 0.036, 16, 16]} />
+            <meshBasicMaterial color={color} />
+            {(hovered === n.id || n.type === "Exchange") && (
+              <Html
+                center
+                occlude
+                zIndexRange={[4, 1]}
+                position={positions
+                  .get(n.id)!
+                  .clone()
+                  .normalize()
+                  .multiplyScalar(0.08)}
+                style={{ pointerEvents: "none" }}
+              >
+                <span className="tag">{n.name}</span>
+              </Html>
+            )}
+          </mesh>
+        );
+      })}
+      {links.map((l) => (
+        <Connection key={l.source + l.target} link={l} heatmap={heatmapMode} />
+      ))}
+      <OrbitControls
+        enablePan={false}
+        minDistance={3}
+        maxDistance={10}
+        autoRotate={!hovered}
+        autoRotateSpeed={0.18}
+      />
+    </Canvas>
   );
 }
