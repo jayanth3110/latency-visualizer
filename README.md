@@ -1,5 +1,7 @@
 # Latency Visualizer
 
+[Open the live dashboard](https://latency-visualizer-psi-woad.vercel.app)
+
 Interactive Next.js 16 dashboard with React Three Fiber and Recharts. Use Node 22.16+ or Node 24. Run npm ci, npm test, npm run lint and npm run build. Start locally with npm run dev or serve the production build with npm start.
 
 ## Simulated network
